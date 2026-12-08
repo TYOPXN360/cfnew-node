@@ -2,10 +2,11 @@
 // 环境变量：
 //   u        必填，你的 UUID，也可以写成 UUID
 //   WS_PATH  默认 /
-//   XHTTP_ENABLE 默认开，填 no 只留 WS
+//   xhttp    默认 1，全部走 XHTTP；填 0 全部走 WS
+//   h3       默认 0；填 1 时 XHTTP 全局用 HTTP/3
 //   XHTTP_PATH   默认 xhttp-<UUID前8位>
 //   XHTTP_HOST   XHTTP 链接里的域名，默认跟订阅域名一样
-//   XHTTP_ALPN   默认 h2,http/1.1（可填 h3，仅到 Cloudflare 边缘）
+//   XHTTP_ALPN   仅兼容旧配置，控制 h2 组的 ALPN
 //   SUB_HOST 订阅里用的域名，默认取请求的 Host
 //   优选相关沿用 CFnew 的变量名：yx、yxURL、epd、epi、egi、ipv4、ipv6、
 //   ispMobile、ispUnicom、ispTelecom、dkby、yxby，说明见 preferred.js 和 README
@@ -30,17 +31,29 @@ const { buildNodes } = require('./preferred');
 const { parseHeader } = require('./vless');
 const { createXhttpHandler, normalizeXhttpPath } = require('./xhttp');
 
-const XHTTP_ENABLE = !/^(no|false|0|off)$/i.test(String(process.env.XHTTP_ENABLE || 'true').trim());
+const XHTTP_ENABLE = envFlag(process.env.xhttp ?? process.env.XHTTP ?? process.env.XHTTP_ENABLE, true);
+const H3_ENABLE = h3Flag();
 const XHTTP_PATH = normalizeXhttpPath(process.env.XHTTP_PATH || `xhttp-${UUID.slice(0, 8)}`);
 const XHTTP_HOST = (process.env.XHTTP_HOST || '').trim();
-const XHTTP_ALPN = normalizeAlpn(process.env.XHTTP_ALPN || 'h2,http/1.1');
+const XHTTP_ALPN = H3_ENABLE ? 'h3' : normalizeAlpn(process.env.XHTTP_ALPN || 'h2,http/1.1');
 const xhttpHandler = XHTTP_ENABLE ? createXhttpHandler({ uuidBytes: UUID_BYTES, path: XHTTP_PATH }) : null;
+
+function envFlag(value, fallback) {
+  if (value === undefined || value === null || String(value).trim() === '') return fallback;
+  return !/^(no|false|0|off)$/i.test(String(value).trim());
+}
+
+function h3Flag() {
+  const raw = process.env.h3 ?? process.env.H3;
+  if (raw !== undefined && String(raw).trim() !== '') return envFlag(raw, false);
+  return String(process.env.XHTTP_ALPN || '').toLowerCase().split(',').map((s) => s.trim()).includes('h3');
+}
 
 function normalizeAlpn(value) {
   const out = [];
   for (const part of String(value).split(',')) {
     const p = part.trim().toLowerCase();
-    if ((p === 'h3' || p === 'h2' || p === 'http/1.1') && !out.includes(p)) out.push(p);
+    if ((p === 'h2' || p === 'http/1.1') && !out.includes(p)) out.push(p);
   }
   return out.length ? out.join(',') : 'h2,http/1.1';
 }
@@ -57,6 +70,7 @@ function wsLink(n, host) {
 
 function xhttpLink(n, host) {
   const xhost = XHTTP_HOST || host;
+  const suffix = H3_ENABLE ? 'XHTTP-H3' : 'XHTTP';
   const q = {
     encryption: 'none',
     security: n.tls ? 'tls' : 'none',
@@ -71,28 +85,29 @@ function xhttpLink(n, host) {
     q.alpn = XHTTP_ALPN;
   }
   const server = net.isIPv6(n.server) ? `[${n.server}]` : n.server;
-  return `vless://${UUID}@${server}:${n.port}?${new URLSearchParams(q)}#${encodeURIComponent(`${n.name}-XHTTP`)}`;
+  return `vless://${UUID}@${server}:${n.port}?${new URLSearchParams(q)}#${encodeURIComponent(`${n.name}-${suffix}`)}`;
 }
 
 function clashConfig(nodes, host) {
   const j = JSON.stringify;
   const xhost = XHTTP_HOST || host;
-  // mihomo 的 xhttp 只按单一代际配置：显式 h3 优先，其次 h2，最后 http/1.1。
-  // h3 只影响客户端到 Cloudflare 这一段，回源仍然是 HTTP/1.1 或 h2。
-  const mihomoAlpn = XHTTP_ALPN.includes('h3') ? ['h3'] : (XHTTP_ALPN.includes('h2') ? ['h2'] : ['http/1.1']);
+  // mihomo 的 xhttp 只按单一代际配置：h3 优先，其次 h2，最后 http/1.1。
+  const mihomoAlpn = H3_ENABLE ? ['h3'] : (XHTTP_ALPN.includes('h2') ? ['h2'] : ['http/1.1']);
   const proxies = [];
   for (const n of nodes) {
-    proxies.push({
-      name: n.name, type: 'vless', server: n.server, port: n.port, uuid: UUID, udp: true,
-      ...(n.tls ? { tls: true, servername: host, 'client-fingerprint': 'chrome' } : { tls: false }), network: 'ws',
-      'ws-opts': { path: WS_PATH, headers: { Host: host }, 'max-early-data': EARLY_DATA, 'early-data-header-name': 'Sec-WebSocket-Protocol' },
-    });
     if (XHTTP_ENABLE) {
+      if (H3_ENABLE && !n.tls) continue;
       proxies.push({
-        name: `${n.name}-XHTTP`, type: 'vless', server: n.server, port: n.port, uuid: UUID, udp: true,
+        name: `${n.name}-${H3_ENABLE ? 'XHTTP-H3' : 'XHTTP'}`, type: 'vless', server: n.server, port: n.port, uuid: UUID, udp: true,
         ...(n.tls ? { tls: true, servername: xhost, 'client-fingerprint': 'chrome', alpn: mihomoAlpn } : { tls: false }),
         network: 'xhttp', encryption: '',
         'xhttp-opts': { host: xhost, path: `/${XHTTP_PATH}`, mode: 'packet-up' },
+      });
+    } else {
+      proxies.push({
+        name: n.name, type: 'vless', server: n.server, port: n.port, uuid: UUID, udp: true,
+        ...(n.tls ? { tls: true, servername: host, 'client-fingerprint': 'chrome' } : { tls: false }), network: 'ws',
+        'ws-opts': { path: WS_PATH, headers: { Host: host }, 'max-early-data': EARLY_DATA, 'early-data-header-name': 'Sec-WebSocket-Protocol' },
       });
     }
   }
@@ -209,9 +224,10 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === `/${UUID}`) {
     const base = `https://${host}/${UUID}/sub`;
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+    const mode = !XHTTP_ENABLE ? 'VLESS + WS' : (H3_ENABLE ? 'VLESS + XHTTP (HTTP/3)' : 'VLESS + XHTTP (h2/http1.1)');
     const extra = XHTTP_ENABLE
-      ? `\nXHTTP 已启用：通用订阅同时包含 WS 和 XHTTP；Clash/mihomo 也包含。\n官方 sing-box 不支持 XHTTP，sing-box 订阅只保留 WS。\n`
-      : '';
+      ? `\n当前订阅：${mode}。\nXHTTP 路径：/${XHTTP_PATH}${H3_ENABLE ? '；h3 只保留 TLS 节点' : ''}。\n官方 sing-box 不支持 XHTTP，sing-box 订阅仍输出 WS。\n`
+      : `\n当前订阅：${mode}。\n`;
     res.end(`通用订阅（v2rayN、Karing、Shadowrocket 等）\n${base}\n\nClash / mihomo\n${base}?target=clash\n\nsing-box（仅 WS）\n${base}?target=singbox\n${extra}`);
     return;
   }
@@ -224,11 +240,8 @@ const server = http.createServer(async (req, res) => {
     if (fmt === 'clash') { headers['content-type'] = 'text/yaml; charset=utf-8'; body = clashConfig(nodes, host); }
     else if (fmt === 'singbox') { headers['content-type'] = 'application/json; charset=utf-8'; body = singboxConfig(nodes, host); }
     else {
-      const links = [];
-      for (const n of nodes) {
-        links.push(wsLink(n, host));
-        if (XHTTP_ENABLE) links.push(xhttpLink(n, host));
-      }
+      const activeNodes = XHTTP_ENABLE && H3_ENABLE ? nodes.filter((n) => n.tls) : nodes;
+      const links = activeNodes.map((n) => (XHTTP_ENABLE ? xhttpLink(n, host) : wsLink(n, host)));
       const text = links.join('\n');
       headers['content-type'] = 'text/plain; charset=utf-8';
       body = fmt === 'raw' ? text + '\n' : Buffer.from(text).toString('base64');
@@ -332,5 +345,6 @@ function handleVless(ws, early) {
 }
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`listening on ${PORT}, ws ${WS_PATH}${XHTTP_ENABLE ? `, xhttp /${XHTTP_PATH}` : ''}`);
+  const mode = XHTTP_ENABLE ? `xhttp ${H3_ENABLE ? 'h3' : 'h2/http1.1'} /${XHTTP_PATH}` : `ws ${WS_PATH}`;
+  console.log(`listening on ${PORT}, ${mode}`);
 });

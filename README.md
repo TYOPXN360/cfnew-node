@@ -16,15 +16,19 @@
 
 先用浏览器打开 `https://<域名>/<UUID>`，页面上会列出下面三条地址：
 
-- `https://<域名>/<UUID>/sub`：base64，v2rayN、Karing、Shadowrocket 用；默认同时包含 WS 和 XHTTP 两组节点，XHTTP 节点名字带 `-XHTTP`
-- 后面加 `?target=clash`：Clash Verge、FlClash 这类 mihomo 客户端用，带「自动选择」分组，WS 和 XHTTP 都有
-- 后面加 `?target=singbox`：官方 sing-box 用，只有 WS 节点
+- `https://<域名>/<UUID>/sub`：base64，v2rayN、Karing、Shadowrocket 用；默认 `xhttp=1`，只输出 XHTTP 节点，`xhttp=0` 时只输出 WS
+- 后面加 `?target=clash`：Clash Verge、FlClash 这类 mihomo 客户端用，带「自动选择」分组，同样跟随 `xhttp` 开关
+- 后面加 `?target=singbox`：官方 sing-box 用；它不支持 XHTTP，所以始终只输出 WS 节点
 
-WS 节点路径是 `/?ed=2048`，开了 early data。XHTTP 默认路径是 `/xhttp-<UUID前8位>`，模式是 `packet-up`。
+WS 节点路径是 `/?ed=2048`，开了 early data。XHTTP 默认路径是 `/xhttp-<UUID前8位>`，模式是 `packet-up`。`h3=1` 时 XHTTP 全局用 HTTP/3，节点名带 `-XHTTP-H3`。
 
-## XHTTP
+## XHTTP / H3 开关
 
-服务端只实现 `packet-up`：上行是多个 POST，下行是一个长 GET，和 Xray 的实现一致。TCP 全部转发；UDP 还是只转发 53 端口的 DNS。
+- `xhttp=1`：默认，订阅只输出 VLESS + XHTTP，不输出 WS
+- `xhttp=0`：订阅只输出 VLESS + WS
+- `h3=1`：XHTTP 全局用 HTTP/3；默认 `h3=0`，用 h2/http1.1
+
+`h3=1` 时只输出 TLS 节点，因为 HTTP/3 需要 TLS。服务端只实现 `packet-up`：上行是多个 POST，下行是一个长 GET，和 Xray 的实现一致。TCP 全部转发；UDP 还是只转发 53 端口的 DNS。
 
 客户端支持情况：
 
@@ -33,11 +37,11 @@ WS 节点路径是 `/?ed=2048`，开了 early data。XHTTP 默认路径是 `/xht
 - mihomo / Clash Meta 1.19.22+：支持，配置里是 `network: xhttp` + `xhttp-opts`
 - 官方 sing-box：不支持 XHTTP，继续用 WS 订阅
 
-默认 `XHTTP_ALPN=h2,http/1.1`。如果客户端或链路上 h2 有问题，把它设成 `http/1.1`，重新导入订阅。Clash 配置里默认只写 `h2`，这是 mihomo 文档的默认值。
-
-也可以填 `h3`。但 h3 只作用于客户端到 Cloudflare 这一段，Cloudflare 回源仍然是 HTTP/1.1 或 h2，Node 源站本身不跑 h3。需要客户端支持 h3（mihomo 可以配 `alpn: [h3]`，Xray/Karing 没实测），而且 UDP 被封时会直接失败，所以默认不用 h3。
+h3 只作用于客户端到 Cloudflare 这一段，Cloudflare 回源仍然是 HTTP/1.1 或 h2，Node 源站本身不跑 h3。需要客户端支持 h3（mihomo 可以配 `alpn: [h3]`，Xray/Karing 没实测），而且 UDP 被封时会直接失败，所以默认不用 h3。
 
 `XHTTP_PATH` 改完要重新导入订阅；旧链接不会自动跟着变。`XHTTP_HOST` 只在想让 XHTTP 走另一个域名时用，只写域名，不带协议、端口和路径。
+
+旧变量 `XHTTP_ENABLE` 仍兼容 `xhttp`；旧 `XHTTP_ALPN=h3` 仍能识别 h3。新配置建议只用 `xhttp` 和 `h3`。
 
 ## 优选地址
 
@@ -65,10 +69,10 @@ WS 节点路径是 `/?ed=2048`，开了 early data。XHTTP 默认路径是 `/xht
 | `yxby` | 填 `yes` 关掉优选，只留原生地址 |
 | `SUB_HOST` | 订阅里写的域名，默认从请求头里取 |
 | `WS_PATH` | WebSocket 路径，默认 `/` |
-| `XHTTP_ENABLE` | 默认开。填 `no` 关闭 XHTTP，只留 WS |
+| `xhttp` | 默认 `1`，全部输出 XHTTP；填 `0` 全部输出 WS |
+| `h3` | 默认 `0`；填 `1` 时 XHTTP 全局用 HTTP/3，只输出 TLS 节点 |
 | `XHTTP_PATH` | XHTTP 路径，默认 `xhttp-<UUID前8位>`。改完要重新导入订阅 |
 | `XHTTP_HOST` | XHTTP 链接里用的域名，默认跟订阅域名一样。只写域名 |
-| `XHTTP_ALPN` | 默认 `h2,http/1.1`，也可以填 `http/1.1`、`h2` 或 `h3`；h3 只到 Cloudflare 边缘 |
 | `XHTTP_IDLE_MS` | XHTTP 会话空闲回收时间，默认 300000（5 分钟） |
 
 别用 `HOST` 这个名字。Enzonic 会把它设成监听地址 `0.0.0.0`，自己加同名变量也盖不住。我第一次就是这样拿到一份全是 `0.0.0.0` 的订阅。
@@ -77,7 +81,9 @@ WS 节点路径是 `/?ed=2048`，开了 early data。XHTTP 默认路径是 `/xht
 
 2026-12-07 部署在 Enzonic Deploy 免费档上，从一台日本 VPS 用 sing-box 1.14.8 拉订阅，每个 WS 节点单独测 `generate_204`，39 个 TLS 节点全通。当时明文节点也开着，加上它们一共 78 个，也全通。
 
-2026-12-08 本地用 Xray 26.11.9 测 XHTTP：TCP 下载 10MB、上传 10MB（本地回环目标）、UDP DNS、10 个并发会话都通过；WS + early data 回归也通过。h3 只验证了订阅链接和 Clash 配置生成，没有做真实 h3 回源测试。
+2026-12-08 本地用 Xray 26.11.9 测 XHTTP：TCP 下载 10MB、上传 10MB（本地回环目标）、UDP DNS、10 个并发会话都通过；WS + early data 回归也通过。
+
+2026-12-08 验证开关模式：`xhttp=1` 只输出 XHTTP，`xhttp=0` 只输出 WS；`h3=1` 输出 `alpn=h3` 且只保留 TLS 节点；sing-box 始终输出 WS。h3 只验证了订阅链接和 Clash 配置生成，没有做真实 h3 回源测试。
 
 出口是美国俄勒冈的 OVH，单线程下 50MB 大约 5MB/s。
 
@@ -86,7 +92,8 @@ Karing 还没在真机上导入过；它和 Xray 一样走 packet-up，建议用
 ## 已知限制
 
 - UDP 只转发 53 端口的 DNS，别的 UDP 不转发。
-- 官方 sing-box 不支持 XHTTP；要 XHTTP 就用通用订阅、Karing 或 mihomo。
+- 官方 sing-box 不支持 XHTTP；不管 `xhttp` 开关怎么设，sing-box 订阅都只输出 WS。
+- `h3=1` 依赖客户端支持 h3 和 UDP/443；网络封 UDP 时会连不上，改回 `h3=0` 即可。
 - Karing 旧版本导入 XHTTP 后上传可能卡住，升级到 1.2.16 以上。
 - 2026 年 12 月部署时，Enzonic 免费档每月 150GB 流量。闲置多久会被停、冷启动要多久，还没测。
 - 2026 年 12 月看 Enzonic 的 [服务条款](https://enzonic.com/terms)，里面写着允许跑代理，但免费机器不许装哪吒探针，也不许把程序改个名字藏起来。
