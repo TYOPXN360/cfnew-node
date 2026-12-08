@@ -5,7 +5,7 @@
 //   XHTTP_ENABLE 默认开，填 no 只留 WS
 //   XHTTP_PATH   默认 xhttp-<UUID前8位>
 //   XHTTP_HOST   XHTTP 链接里的域名，默认跟订阅域名一样
-//   XHTTP_ALPN   默认 h2,http/1.1
+//   XHTTP_ALPN   默认 h2,http/1.1（可填 h3，仅到 Cloudflare 边缘）
 //   SUB_HOST 订阅里用的域名，默认取请求的 Host
 //   优选相关沿用 CFnew 的变量名：yx、yxURL、epd、epi、egi、ipv4、ipv6、
 //   ispMobile、ispUnicom、ispTelecom、dkby、yxby，说明见 preferred.js 和 README
@@ -40,7 +40,7 @@ function normalizeAlpn(value) {
   const out = [];
   for (const part of String(value).split(',')) {
     const p = part.trim().toLowerCase();
-    if ((p === 'h2' || p === 'http/1.1') && !out.includes(p)) out.push(p);
+    if ((p === 'h3' || p === 'h2' || p === 'http/1.1') && !out.includes(p)) out.push(p);
   }
   return out.length ? out.join(',') : 'h2,http/1.1';
 }
@@ -77,7 +77,9 @@ function xhttpLink(n, host) {
 function clashConfig(nodes, host) {
   const j = JSON.stringify;
   const xhost = XHTTP_HOST || host;
-  const mihomoAlpn = XHTTP_ALPN.includes('h2') ? ['h2'] : ['http/1.1'];
+  // mihomo 的 xhttp 只按单一代际配置：显式 h3 优先，其次 h2，最后 http/1.1。
+  // h3 只影响客户端到 Cloudflare 这一段，回源仍然是 HTTP/1.1 或 h2。
+  const mihomoAlpn = XHTTP_ALPN.includes('h3') ? ['h3'] : (XHTTP_ALPN.includes('h2') ? ['h2'] : ['http/1.1']);
   const proxies = [];
   for (const n of nodes) {
     proxies.push({

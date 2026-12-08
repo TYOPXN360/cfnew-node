@@ -35,6 +35,8 @@ WS 节点路径是 `/?ed=2048`，开了 early data。XHTTP 默认路径是 `/xht
 
 默认 `XHTTP_ALPN=h2,http/1.1`。如果客户端或链路上 h2 有问题，把它设成 `http/1.1`，重新导入订阅。Clash 配置里默认只写 `h2`，这是 mihomo 文档的默认值。
 
+也可以填 `h3`。但 h3 只作用于客户端到 Cloudflare 这一段，Cloudflare 回源仍然是 HTTP/1.1 或 h2，Node 源站本身不跑 h3。需要客户端支持 h3（mihomo 可以配 `alpn: [h3]`，Xray/Karing 没实测），而且 UDP 被封时会直接失败，所以默认不用 h3。
+
 `XHTTP_PATH` 改完要重新导入订阅；旧链接不会自动跟着变。`XHTTP_HOST` 只在想让 XHTTP 走另一个域名时用，只写域名，不带协议、端口和路径。
 
 ## 优选地址
@@ -66,7 +68,7 @@ WS 节点路径是 `/?ed=2048`，开了 early data。XHTTP 默认路径是 `/xht
 | `XHTTP_ENABLE` | 默认开。填 `no` 关闭 XHTTP，只留 WS |
 | `XHTTP_PATH` | XHTTP 路径，默认 `xhttp-<UUID前8位>`。改完要重新导入订阅 |
 | `XHTTP_HOST` | XHTTP 链接里用的域名，默认跟订阅域名一样。只写域名 |
-| `XHTTP_ALPN` | 默认 `h2,http/1.1`，也可以填 `http/1.1` 或 `h2` |
+| `XHTTP_ALPN` | 默认 `h2,http/1.1`，也可以填 `http/1.1`、`h2` 或 `h3`；h3 只到 Cloudflare 边缘 |
 | `XHTTP_IDLE_MS` | XHTTP 会话空闲回收时间，默认 300000（5 分钟） |
 
 别用 `HOST` 这个名字。Enzonic 会把它设成监听地址 `0.0.0.0`，自己加同名变量也盖不住。我第一次就是这样拿到一份全是 `0.0.0.0` 的订阅。
@@ -75,7 +77,7 @@ WS 节点路径是 `/?ed=2048`，开了 early data。XHTTP 默认路径是 `/xht
 
 2026-12-07 部署在 Enzonic Deploy 免费档上，从一台日本 VPS 用 sing-box 1.14.8 拉订阅，每个 WS 节点单独测 `generate_204`，39 个 TLS 节点全通。当时明文节点也开着，加上它们一共 78 个，也全通。
 
-2026-12-08 本地用 Xray 26.11.9 测 XHTTP：TCP 下载 10MB、上传 10MB（本地回环目标）、UDP DNS、10 个并发会话都通过；WS + early data 回归也通过。
+2026-12-08 本地用 Xray 26.11.9 测 XHTTP：TCP 下载 10MB、上传 10MB（本地回环目标）、UDP DNS、10 个并发会话都通过；WS + early data 回归也通过。h3 只验证了订阅链接和 Clash 配置生成，没有做真实 h3 回源测试。
 
 出口是美国俄勒冈的 OVH，单线程下 50MB 大约 5MB/s。
 
