@@ -1,8 +1,8 @@
 # cfnew-node
 
-一个 Node 进程，只依赖 `ws`，跑 VLESS + WS。订阅格式和优选地址跟 CFnew 面板一个路子，变量名也一样。
+一个 Node 进程，只依赖 `ws`，跑 VLESS + WS + XHTTP。订阅格式和优选地址跟 CFnew 面板一个路子，变量名也一样。
 
-我是在 Enzonic Deploy 的免费档上搭的。平台给 HTTPS 和 `<项目名>.enzonic.dev` 域名，前面就是 Cloudflare，所以优选 IP 直接能用。
+我是在 Enzonic Deploy 的免费档上搭的。平台给 HTTPS 和 `<项目名>.enzonic.dev` 域名，前面就是 Cloudflare，所以优选 IP 直接能用。XHTTP 走同一个 HTTPS 端口，不用额外开端口。
 
 ## 部署
 
@@ -10,17 +10,32 @@
 2. 环境变量加一个 `u`，值是你的 UUID，在终端执行 `uuidgen` 就能生成一个。
 3. 起个项目名，部署。
 
-别的平台只要能跑 `npm start`、给 HTTPS 域名、支持 WebSocket，做法一样。端口读平台注入的 `PORT`，没有就用 3000。
+别的平台只要能跑 `npm start`、给 HTTPS 域名、支持 WebSocket 或普通 HTTP 长连接，做法一样。端口读平台注入的 `PORT`，没有就用 3000。
 
 ## 订阅
 
 先用浏览器打开 `https://<域名>/<UUID>`，页面上会列出下面三条地址：
 
-- `https://<域名>/<UUID>/sub`：base64，v2rayN、Shadowrocket 用
-- 后面加 `?target=clash`：Clash Verge、FlClash 这类 mihomo 客户端用，带「自动选择」分组
-- 后面加 `?target=singbox`：sing-box 用
+- `https://<域名>/<UUID>/sub`：base64，v2rayN、Karing、Shadowrocket 用；默认同时包含 WS 和 XHTTP 两组节点，XHTTP 节点名字带 `-XHTTP`
+- 后面加 `?target=clash`：Clash Verge、FlClash 这类 mihomo 客户端用，带「自动选择」分组，WS 和 XHTTP 都有
+- 后面加 `?target=singbox`：官方 sing-box 用，只有 WS 节点
 
-节点路径是 `/?ed=2048`，开了 early data。
+WS 节点路径是 `/?ed=2048`，开了 early data。XHTTP 默认路径是 `/xhttp-<UUID前8位>`，模式是 `packet-up`。
+
+## XHTTP
+
+服务端只实现 `packet-up`：上行是多个 POST，下行是一个长 GET，和 Xray 的实现一致。TCP 全部转发；UDP 还是只转发 53 端口的 DNS。
+
+客户端支持情况：
+
+- v2rayN / v2rayNG、Shadowrocket：支持
+- Karing：支持，走它自己改的 sing-box 内核；VLESS-XHTTP 从 1.2.9 起，建议 1.2.16 以上（修了上传问题），当前稳定版 1.2.26
+- mihomo / Clash Meta 1.19.22+：支持，配置里是 `network: xhttp` + `xhttp-opts`
+- 官方 sing-box：不支持 XHTTP，继续用 WS 订阅
+
+默认 `XHTTP_ALPN=h2,http/1.1`。如果客户端或链路上 h2 有问题，把它设成 `http/1.1`，重新导入订阅。Clash 配置里默认只写 `h2`，这是 mihomo 文档的默认值。
+
+`XHTTP_PATH` 改完要重新导入订阅；旧链接不会自动跟着变。`XHTTP_HOST` 只在想让 XHTTP 走另一个域名时用，只写域名，不带协议、端口和路径。
 
 ## 优选地址
 
@@ -48,20 +63,29 @@
 | `yxby` | 填 `yes` 关掉优选，只留原生地址 |
 | `SUB_HOST` | 订阅里写的域名，默认从请求头里取 |
 | `WS_PATH` | WebSocket 路径，默认 `/` |
+| `XHTTP_ENABLE` | 默认开。填 `no` 关闭 XHTTP，只留 WS |
+| `XHTTP_PATH` | XHTTP 路径，默认 `xhttp-<UUID前8位>`。改完要重新导入订阅 |
+| `XHTTP_HOST` | XHTTP 链接里用的域名，默认跟订阅域名一样。只写域名 |
+| `XHTTP_ALPN` | 默认 `h2,http/1.1`，也可以填 `http/1.1` 或 `h2` |
+| `XHTTP_IDLE_MS` | XHTTP 会话空闲回收时间，默认 300000（5 分钟） |
 
 别用 `HOST` 这个名字。Enzonic 会把它设成监听地址 `0.0.0.0`，自己加同名变量也盖不住。我第一次就是这样拿到一份全是 `0.0.0.0` 的订阅。
 
 ## 测过什么
 
-2026-12-07 部署在 Enzonic Deploy 免费档上，从一台日本 VPS 用 sing-box 1.14.8 拉订阅，每个节点单独测 `generate_204`，39 个 TLS 节点全通。当时明文节点也开着，加上它们一共 78 个，也全通。
+2026-12-07 部署在 Enzonic Deploy 免费档上，从一台日本 VPS 用 sing-box 1.14.8 拉订阅，每个 WS 节点单独测 `generate_204`，39 个 TLS 节点全通。当时明文节点也开着，加上它们一共 78 个，也全通。
+
+2026-12-08 本地用 Xray 26.11.9 测 XHTTP：TCP 下载 10MB、上传 10MB（本地回环目标）、UDP DNS、10 个并发会话都通过；WS + early data 回归也通过。
 
 出口是美国俄勒冈的 OVH，单线程下 50MB 大约 5MB/s。
 
-Clash 格式只用 mihomo 1.19.34 做过配置检查，没真跑流量。v2rayN、Shadowrocket 没测。
+Karing 还没在真机上导入过；它和 Xray 一样走 packet-up，建议用 1.2.16 以上实机确认。Clash 格式只用 mihomo 1.19.34 做过配置检查，没真跑流量。v2rayN、Shadowrocket 没测。
 
 ## 已知限制
 
 - UDP 只转发 53 端口的 DNS，别的 UDP 不转发。
+- 官方 sing-box 不支持 XHTTP；要 XHTTP 就用通用订阅、Karing 或 mihomo。
+- Karing 旧版本导入 XHTTP 后上传可能卡住，升级到 1.2.16 以上。
 - 2026 年 12 月部署时，Enzonic 免费档每月 150GB 流量。闲置多久会被停、冷启动要多久，还没测。
 - 2026 年 12 月看 Enzonic 的 [服务条款](https://enzonic.com/terms)，里面写着允许跑代理，但免费机器不许装哪吒探针，也不许把程序改个名字藏起来。
 - 换别的平台，先去看它的条款允不允许跑代理。
@@ -69,3 +93,5 @@ Clash 格式只用 mihomo 1.19.34 做过配置检查，没真跑流量。v2rayN�
 ## 许可
 
 优选和订阅部分移植自 [cfnew-panel](https://github.com/byJoey/cfnew-panel)，许可证跟它一样，见 [LICENSE](LICENSE)。
+
+XHTTP 的 packet-up 传输实现参考并改编自 [eooce/serverless-xhttp](https://github.com/eooce/serverless-xhttp)（MIT），完整声明见 [NOTICE.md](NOTICE.md)。

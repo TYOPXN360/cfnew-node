@@ -1,7 +1,11 @@
-// 个人用 VLESS over WebSocket 代理，纯 Node 实现，不下载任何外部程序。
+// 个人用 VLESS over WebSocket + XHTTP 代理，纯 Node 实现，不下载任何外部程序。
 // 环境变量：
 //   u        必填，你的 UUID，也可以写成 UUID
 //   WS_PATH  默认 /
+//   XHTTP_ENABLE 默认开，填 no 只留 WS
+//   XHTTP_PATH   默认 xhttp-<UUID前8位>
+//   XHTTP_HOST   XHTTP 链接里的域名，默认跟订阅域名一样
+//   XHTTP_ALPN   默认 h2,http/1.1
 //   SUB_HOST 订阅里用的域名，默认取请求的 Host
 //   优选相关沿用 CFnew 的变量名：yx、yxURL、epd、epi、egi、ipv4、ipv6、
 //   ispMobile、ispUnicom、ispTelecom、dkby、yxby，说明见 preferred.js 和 README
@@ -23,10 +27,27 @@ const WS_PATH = process.env.WS_PATH || '/';
 const EARLY_DATA = 2048;
 
 const { buildNodes } = require('./preferred');
+const { parseHeader } = require('./vless');
+const { createXhttpHandler, normalizeXhttpPath } = require('./xhttp');
+
+const XHTTP_ENABLE = !/^(no|false|0|off)$/i.test(String(process.env.XHTTP_ENABLE || 'true').trim());
+const XHTTP_PATH = normalizeXhttpPath(process.env.XHTTP_PATH || `xhttp-${UUID.slice(0, 8)}`);
+const XHTTP_HOST = (process.env.XHTTP_HOST || '').trim();
+const XHTTP_ALPN = normalizeAlpn(process.env.XHTTP_ALPN || 'h2,http/1.1');
+const xhttpHandler = XHTTP_ENABLE ? createXhttpHandler({ uuidBytes: UUID_BYTES, path: XHTTP_PATH }) : null;
+
+function normalizeAlpn(value) {
+  const out = [];
+  for (const part of String(value).split(',')) {
+    const p = part.trim().toLowerCase();
+    if ((p === 'h2' || p === 'http/1.1') && !out.includes(p)) out.push(p);
+  }
+  return out.length ? out.join(',') : 'h2,http/1.1';
+}
 
 // ---------- 订阅格式 ----------
 
-function vlessLink(n, host) {
+function wsLink(n, host) {
   const q = n.tls
     ? { encryption: 'none', security: 'tls', sni: host, fp: 'chrome', type: 'ws', host, path: `${WS_PATH}?ed=${EARLY_DATA}` }
     : { encryption: 'none', security: 'none', type: 'ws', host, path: `${WS_PATH}?ed=${EARLY_DATA}` };
@@ -34,14 +55,47 @@ function vlessLink(n, host) {
   return `vless://${UUID}@${server}:${n.port}?${new URLSearchParams(q)}#${encodeURIComponent(n.name)}`;
 }
 
+function xhttpLink(n, host) {
+  const xhost = XHTTP_HOST || host;
+  const q = {
+    encryption: 'none',
+    security: n.tls ? 'tls' : 'none',
+    type: 'xhttp',
+    host: xhost,
+    path: `/${XHTTP_PATH}`,
+    mode: 'packet-up',
+  };
+  if (n.tls) {
+    q.sni = xhost;
+    q.fp = 'chrome';
+    q.alpn = XHTTP_ALPN;
+  }
+  const server = net.isIPv6(n.server) ? `[${n.server}]` : n.server;
+  return `vless://${UUID}@${server}:${n.port}?${new URLSearchParams(q)}#${encodeURIComponent(`${n.name}-XHTTP`)}`;
+}
+
 function clashConfig(nodes, host) {
   const j = JSON.stringify;
-  const proxies = nodes.map((n) => `  - ${j({
-    name: n.name, type: 'vless', server: n.server, port: n.port, uuid: UUID, udp: true,
-    ...(n.tls ? { tls: true, servername: host, 'client-fingerprint': 'chrome' } : { tls: false }), network: 'ws',
-    'ws-opts': { path: WS_PATH, headers: { Host: host }, 'max-early-data': EARLY_DATA, 'early-data-header-name': 'Sec-WebSocket-Protocol' },
-  })}`).join('\n');
-  const names = nodes.map((n) => j(n.name)).join(', ');
+  const xhost = XHTTP_HOST || host;
+  const mihomoAlpn = XHTTP_ALPN.includes('h2') ? ['h2'] : ['http/1.1'];
+  const proxies = [];
+  for (const n of nodes) {
+    proxies.push({
+      name: n.name, type: 'vless', server: n.server, port: n.port, uuid: UUID, udp: true,
+      ...(n.tls ? { tls: true, servername: host, 'client-fingerprint': 'chrome' } : { tls: false }), network: 'ws',
+      'ws-opts': { path: WS_PATH, headers: { Host: host }, 'max-early-data': EARLY_DATA, 'early-data-header-name': 'Sec-WebSocket-Protocol' },
+    });
+    if (XHTTP_ENABLE) {
+      proxies.push({
+        name: `${n.name}-XHTTP`, type: 'vless', server: n.server, port: n.port, uuid: UUID, udp: true,
+        ...(n.tls ? { tls: true, servername: xhost, 'client-fingerprint': 'chrome', alpn: mihomoAlpn } : { tls: false }),
+        network: 'xhttp', encryption: '',
+        'xhttp-opts': { host: xhost, path: `/${XHTTP_PATH}`, mode: 'packet-up' },
+      });
+    }
+  }
+  const proxyLines = proxies.map((p) => `  - ${j(p)}`).join('\n');
+  const names = proxies.map((p) => j(p.name)).join(', ');
   return `mixed-port: 7890
 allow-lan: false
 mode: rule
@@ -55,7 +109,7 @@ dns:
   default-nameserver: [223.5.5.5, 119.29.29.29]
   nameserver: ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query']
 proxies:
-${proxies}
+${proxyLines}
 proxy-groups:
   - {name: 节点选择, type: select, proxies: [自动选择, ${names}]}
   - {name: 自动选择, type: url-test, url: 'https://www.gstatic.com/generate_204', interval: 300, tolerance: 50, proxies: [${names}]}
@@ -68,6 +122,7 @@ rules:
 }
 
 function singboxConfig(nodes, host) {
+  // 官方 sing-box 还不支持 XHTTP（只有第三方 fork 支持），这里只输出 WS。
   const outbounds = nodes.map((n) => ({
     type: 'vless', tag: n.name, server: n.server, server_port: n.port, uuid: UUID,
     ...(n.tls ? { tls: { enabled: true, server_name: host, utls: { enabled: true, fingerprint: 'chrome' } } } : {}),
@@ -136,11 +191,26 @@ function requestHost(req) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
+  if (xhttpHandler) {
+    try {
+      if (xhttpHandler.handle(req, res, url)) return;
+    } catch (err) {
+      console.error('xhttp error:', err.message);
+      if (!res.headersSent) {
+        res.writeHead(500, { 'content-type': 'text/plain' });
+        res.end('xhttp error');
+      }
+      return;
+    }
+  }
   const host = requestHost(req);
   if (url.pathname === `/${UUID}`) {
     const base = `https://${host}/${UUID}/sub`;
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(`通用订阅（v2rayN、Shadowrocket 等）\n${base}\n\nClash / mihomo\n${base}?target=clash\n\nsing-box\n${base}?target=singbox\n`);
+    const extra = XHTTP_ENABLE
+      ? `\nXHTTP 已启用：通用订阅同时包含 WS 和 XHTTP；Clash/mihomo 也包含。\n官方 sing-box 不支持 XHTTP，sing-box 订阅只保留 WS。\n`
+      : '';
+    res.end(`通用订阅（v2rayN、Karing、Shadowrocket 等）\n${base}\n\nClash / mihomo\n${base}?target=clash\n\nsing-box（仅 WS）\n${base}?target=singbox\n${extra}`);
     return;
   }
   if (url.pathname === `/${UUID}/sub`) {
@@ -152,9 +222,14 @@ const server = http.createServer(async (req, res) => {
     if (fmt === 'clash') { headers['content-type'] = 'text/yaml; charset=utf-8'; body = clashConfig(nodes, host); }
     else if (fmt === 'singbox') { headers['content-type'] = 'application/json; charset=utf-8'; body = singboxConfig(nodes, host); }
     else {
-      const links = nodes.map((n) => vlessLink(n, host)).join('\n');
+      const links = [];
+      for (const n of nodes) {
+        links.push(wsLink(n, host));
+        if (XHTTP_ENABLE) links.push(xhttpLink(n, host));
+      }
+      const text = links.join('\n');
       headers['content-type'] = 'text/plain; charset=utf-8';
-      body = fmt === 'raw' ? links + '\n' : Buffer.from(links).toString('base64');
+      body = fmt === 'raw' ? text + '\n' : Buffer.from(text).toString('base64');
     }
     res.writeHead(200, headers);
     res.end(body);
@@ -191,32 +266,11 @@ server.on('upgrade', (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => handleVless(ws, early));
 });
 
-function parseHeader(buf) {
-  // 版本 1 | UUID 16 | 附加信息长度 1 | 附加信息 | 命令 1 | 端口 2 | 地址类型 1 | 地址
-  if (buf.length < 24) return null;
-  if (!buf.subarray(1, 17).equals(UUID_BYTES)) return { error: 'uuid' };
-  let i = 17;
-  i += 1 + buf[i];
-  const cmd = buf[i++];
-  const port = buf.readUInt16BE(i); i += 2;
-  const atyp = buf[i++];
-  let host;
-  if (atyp === 1) { host = Array.from(buf.subarray(i, i + 4)).join('.'); i += 4; }
-  else if (atyp === 2) { const len = buf[i++]; host = buf.subarray(i, i + len).toString(); i += len; }
-  else if (atyp === 3) {
-    const parts = [];
-    for (let k = 0; k < 8; k++) parts.push(buf.readUInt16BE(i + k * 2).toString(16));
-    host = parts.join(':'); i += 16;
-  } else return { error: 'atyp' };
-  if (i > buf.length) return null;
-  return { version: buf[0], cmd, port, host, rest: buf.subarray(i) };
-}
-
 function handleVless(ws, early) {
   ws.on('error', () => {});
   const start = (buf) => {
-    const h = parseHeader(buf);
-    if (!h || h.error) { ws.close(); return; }
+    const h = parseHeader(buf, UUID_BYTES);
+    if (!h || h.error || h.needMore) { ws.close(); return; }
     const resp = Buffer.from([h.version, 0]);
 
     if (h.cmd === 1) {
@@ -276,5 +330,5 @@ function handleVless(ws, early) {
 }
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`listening on ${PORT}, ws ${WS_PATH}`);
+  console.log(`listening on ${PORT}, ws ${WS_PATH}${XHTTP_ENABLE ? `, xhttp /${XHTTP_PATH}` : ''}`);
 });
