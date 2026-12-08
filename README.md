@@ -18,7 +18,8 @@
 
 - `https://<域名>/<UUID>/sub`：base64，v2rayN、Karing、Shadowrocket 用；默认 `xhttp=1`，只输出 XHTTP 节点，`xhttp=0` 时只输出 WS
 - 后面加 `?target=clash`：Clash Verge、FlClash 这类 mihomo 客户端用，带「自动选择」分组，同样跟随 `xhttp` 开关
-- 后面加 `?target=singbox`：官方 sing-box 用；它不支持 XHTTP，所以始终只输出 WS 节点
+- 后面加 `?target=singbox`：Karing 这类魔改 sing-box 用；跟随 `xhttp` 开关，默认输出 XHTTP 节点
+- 后面加 `?target=singbox-ws`：官方 sing-box 用；它不支持 XHTTP，所以始终只输出 WS 节点
 
 WS 节点路径是 `/?ed=2048`，开了 early data。XHTTP 默认路径是 `/xhttp-<UUID前8位>`，模式是 `packet-up`。`h3=1` 时 XHTTP 全局用 HTTP/3，节点名带 `-XHTTP-H3`。
 
@@ -35,9 +36,9 @@ WS 节点路径是 `/?ed=2048`，开了 early data。XHTTP 默认路径是 `/xht
 - v2rayN / v2rayNG、Shadowrocket：支持
 - Karing：支持，走它自己改的 sing-box 内核；VLESS-XHTTP 从 1.2.9 起，建议 1.2.16 以上（修了上传问题），当前稳定版 1.2.26
 - mihomo / Clash Meta 1.19.22+：支持，配置里是 `network: xhttp` + `xhttp-opts`
-- 官方 sing-box：不支持 XHTTP，继续用 WS 订阅
+- 官方 sing-box：不支持 XHTTP，用 `?target=singbox-ws`；不要用 `?target=singbox`，官方内核不认识 `transport.type=xhttp`
 
-h3 只作用于客户端到 Cloudflare 这一段，Cloudflare 回源仍然是 HTTP/1.1 或 h2，Node 源站本身不跑 h3。需要客户端支持 h3（mihomo 可以配 `alpn: [h3]`，Xray/Karing 没实测），而且 UDP 被封时会直接失败，所以默认不用 h3。
+h3 只作用于客户端到 Cloudflare 这一段，Cloudflare 回源仍然是 HTTP/1.1 或 h2，Node 源站本身不跑 h3。需要客户端支持 h3（mihomo 可以配 `alpn: [h3]`，Karing 的 h3 没实测），而且 UDP 被封时会直接失败，所以默认不用 h3。
 
 `XHTTP_PATH` 改完要重新导入订阅；旧链接不会自动跟着变。`XHTTP_HOST` 只在想让 XHTTP 走另一个域名时用，只写域名，不带协议、端口和路径。
 
@@ -83,7 +84,7 @@ h3 只作用于客户端到 Cloudflare 这一段，Cloudflare 回源仍然是 HT
 
 2026-12-08 本地用 Xray 26.11.9 测 XHTTP：TCP 下载 10MB、上传 10MB（本地回环目标）、UDP DNS、10 个并发会话都通过；WS + early data 回归也通过。
 
-2026-12-08 验证开关模式：`xhttp=1` 只输出 XHTTP，`xhttp=0` 只输出 WS；`h3=1` 输出 `alpn=h3` 且只保留 TLS 节点；sing-box 始终输出 WS。h3 只验证了订阅链接和 Clash 配置生成，没有做真实 h3 回源测试。
+2026-12-08 验证开关模式：`xhttp=1` 只输出 XHTTP，`xhttp=0` 只输出 WS；`h3=1` 输出 `alpn=h3` 且只保留 TLS 节点；`target=singbox` 跟随开关输出 `transport.type=xhttp`，`target=singbox-ws` 始终输出 WS。Karing 实际导入和 h3 回源都没有实测，只验证了订阅结构。
 
 出口是美国俄勒冈的 OVH，单线程下 50MB 大约 5MB/s。
 
@@ -92,7 +93,7 @@ Karing 还没在真机上导入过；它和 Xray 一样走 packet-up，建议用
 ## 已知限制
 
 - UDP 只转发 53 端口的 DNS，别的 UDP 不转发。
-- 官方 sing-box 不支持 XHTTP；不管 `xhttp` 开关怎么设，sing-box 订阅都只输出 WS。
+- 官方 sing-box 不支持 XHTTP；`?target=singbox` 是给 Karing 这类 fork 的，官方客户端要用 `?target=singbox-ws`（仅 WS）。
 - `h3=1` 依赖客户端支持 h3 和 UDP/443；网络封 UDP 时会连不上，改回 `h3=0` 即可。
 - Karing 旧版本导入 XHTTP 后上传可能卡住，升级到 1.2.16 以上。
 - 2026 年 12 月部署时，Enzonic 免费档每月 150GB 流量。闲置多久会被停、冷启动要多久，还没测。

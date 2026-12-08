@@ -10,7 +10,7 @@
 //   SUB_HOST 订阅里用的域名，默认取请求的 Host
 //   优选相关沿用 CFnew 的变量名：yx、yxURL、epd、epi、egi、ipv4、ipv6、
 //   ispMobile、ispUnicom、ispTelecom、dkby、yxby，说明见 preferred.js 和 README
-// 订阅：https://<域名>/<UUID>/sub ，加 ?target=clash 或 ?target=singbox 换格式，默认 base64。
+// 订阅：https://<域名>/<UUID>/sub ，加 ?target=clash、?target=singbox 或 ?target=singbox-ws 换格式，默认 base64。
 const http = require('http');
 const net = require('net');
 const dgram = require('dgram');
@@ -138,14 +138,30 @@ rules:
 `;
 }
 
-function singboxConfig(nodes, host) {
-  // 官方 sing-box 还不支持 XHTTP（只有第三方 fork 支持），这里只输出 WS。
-  const outbounds = nodes.map((n) => ({
-    type: 'vless', tag: n.name, server: n.server, server_port: n.port, uuid: UUID,
-    ...(n.tls ? { tls: { enabled: true, server_name: host, utls: { enabled: true, fingerprint: 'chrome' } } } : {}),
-    transport: { type: 'ws', path: WS_PATH, headers: { Host: host }, max_early_data: EARLY_DATA, early_data_header_name: 'Sec-WebSocket-Protocol' },
-  }));
-  const tags = nodes.map((n) => n.name);
+function singboxConfig(nodes, host, useXhttp = XHTTP_ENABLE) {
+  const xhost = XHTTP_HOST || host;
+  const activeNodes = useXhttp && H3_ENABLE ? nodes.filter((n) => n.tls) : nodes;
+  const alpn = H3_ENABLE ? ['h3'] : XHTTP_ALPN.split(',');
+  const outbounds = activeNodes.map((n) => {
+    const suffix = useXhttp ? (H3_ENABLE ? '-XHTTP-H3' : '-XHTTP') : '';
+    const tls = n.tls
+      ? {
+        enabled: true,
+        server_name: useXhttp ? xhost : host,
+        ...(useXhttp && H3_ENABLE ? {} : { utls: { enabled: true, fingerprint: 'chrome' } }),
+        ...(useXhttp ? { alpn } : {}),
+      }
+      : {};
+    const transport = useXhttp
+      ? { type: 'xhttp', host: xhost, path: `/${XHTTP_PATH}`, mode: 'packet-up' }
+      : { type: 'ws', path: WS_PATH, headers: { Host: host }, max_early_data: EARLY_DATA, early_data_header_name: 'Sec-WebSocket-Protocol' };
+    return {
+      type: 'vless', tag: `${n.name}${suffix}`, server: n.server, server_port: n.port, uuid: UUID,
+      ...(n.tls ? { tls } : {}),
+      transport,
+    };
+  });
+  const tags = outbounds.map((o) => o.tag);
   const rs = (tag, repo) => ({ tag, type: 'remote', format: 'binary', url: `https://raw.githubusercontent.com/SagerNet/${repo}/rule-set/${tag}.srs`, download_detour: '节点选择' });
   return JSON.stringify({
     log: { level: 'warn' },
@@ -186,7 +202,8 @@ function singboxConfig(nodes, host) {
 function pickFormat(url) {
   const t = (url.searchParams.get('target') || 'base64').toLowerCase();
   if (['clash', 'clashr', 'stash', 'meta', 'clashmeta', 'mihomo'].includes(t)) return 'clash';
-  if (['singbox', 'sing-box'].includes(t)) return 'singbox';
+  if (['singbox', 'sing-box', 'karing'].includes(t)) return 'singbox';
+  if (['singbox-ws', 'sing-box-ws', 'singbox-official', 'sing-box-official'].includes(t)) return 'singbox-ws';
   if (t === 'raw') return 'raw';
   return 'base64';
 }
@@ -226,9 +243,9 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
     const mode = !XHTTP_ENABLE ? 'VLESS + WS' : (H3_ENABLE ? 'VLESS + XHTTP (HTTP/3)' : 'VLESS + XHTTP (h2/http1.1)');
     const extra = XHTTP_ENABLE
-      ? `\n当前订阅：${mode}。\nXHTTP 路径：/${XHTTP_PATH}${H3_ENABLE ? '；h3 只保留 TLS 节点' : ''}。\n官方 sing-box 不支持 XHTTP，sing-box 订阅仍输出 WS。\n`
+      ? `\n当前订阅：${mode}。\nXHTTP 路径：/${XHTTP_PATH}${H3_ENABLE ? '；h3 只保留 TLS 节点' : ''}。\nKaring 等支持 XHTTP 的 sing-box 分支用 ?target=singbox；官方 sing-box 用 ?target=singbox-ws（仅 WS）。\n`
       : `\n当前订阅：${mode}。\n`;
-    res.end(`通用订阅（v2rayN、Karing、Shadowrocket 等）\n${base}\n\nClash / mihomo\n${base}?target=clash\n\nsing-box（仅 WS）\n${base}?target=singbox\n${extra}`);
+    res.end(`通用订阅（v2rayN、Karing、Shadowrocket 等）\n${base}\n\nClash / mihomo\n${base}?target=clash\n\nKaring / sing-box（${XHTTP_ENABLE ? 'XHTTP' : 'WS'}）\n${base}?target=singbox\n\n官方 sing-box（仅 WS）\n${base}?target=singbox-ws\n${extra}`);
     return;
   }
   if (url.pathname === `/${UUID}/sub`) {
@@ -238,7 +255,8 @@ const server = http.createServer(async (req, res) => {
     const headers = { 'cache-control': 'no-store, no-cache, must-revalidate, max-age=0', 'profile-update-interval': '6' };
     let body;
     if (fmt === 'clash') { headers['content-type'] = 'text/yaml; charset=utf-8'; body = clashConfig(nodes, host); }
-    else if (fmt === 'singbox') { headers['content-type'] = 'application/json; charset=utf-8'; body = singboxConfig(nodes, host); }
+    else if (fmt === 'singbox') { headers['content-type'] = 'application/json; charset=utf-8'; body = singboxConfig(nodes, host, XHTTP_ENABLE); }
+    else if (fmt === 'singbox-ws') { headers['content-type'] = 'application/json; charset=utf-8'; body = singboxConfig(nodes, host, false); }
     else {
       const activeNodes = XHTTP_ENABLE && H3_ENABLE ? nodes.filter((n) => n.tls) : nodes;
       const links = activeNodes.map((n) => (XHTTP_ENABLE ? xhttpLink(n, host) : wsLink(n, host)));
