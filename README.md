@@ -100,6 +100,7 @@ Karing 还没在真机上导入过；它和 Xray 一样走 packet-up，建议用
 - UDP 只转发 53 端口的 DNS，别的 UDP 不转发。
 - 官方 sing-box 不支持 XHTTP；`?target=singbox` 是给 Karing 这类 fork 的，官方客户端要用 `?target=singbox-ws`（仅 WS）。
 - `h3=1` 依赖客户端支持 h3 和 UDP/443；网络封 UDP 时会连不上，改回 `h3=0` 即可。
+- 2026-12-08 实测 Enzonic 分配的 `*.enzonic.dev` 域名 HTTP/3 握手失败（`CRYPTO_ERROR 0x128`），同一域名 h2 正常；在 Enzonic 上请保持 `h3=0`，要试 h3 需换一个支持 HTTP/3 的域名。
 - Karing 旧版本导入 XHTTP 后上传可能卡住，升级到 1.2.16 以上。
 - 2026 年 12 月部署时，Enzonic 免费档每月 150GB 流量。闲置多久会被停、冷启动要多久，还没测。
 - 2026 年 12 月看 Enzonic 的 [服务条款](https://enzonic.com/terms)，里面写着允许跑代理，但免费机器不许装哪吒探针，也不许把程序改个名字藏起来。
