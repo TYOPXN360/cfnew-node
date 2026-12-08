@@ -8,6 +8,7 @@
 //   XHTTP_HOST   XHTTP 链接里的域名，默认跟订阅域名一样
 //   XHTTP_ALPN   仅兼容旧配置，控制 h2 组的 ALPN
 //   SUB_HOST 订阅里用的域名，默认取请求的 Host
+//   SUB_PAGE_PATH 订阅链接页面的路径，默认 /<UUID>；只改页面，不改 /<UUID>/sub 内容地址
 //   优选相关沿用 CFnew 的变量名：yx、yxURL、epd、epi、egi、ipv4、ipv6、
 //   ispMobile、ispUnicom、ispTelecom、dkby、yxby，说明见 preferred.js 和 README
 // 订阅：https://<域名>/<UUID>/sub ，加 ?target=clash、?target=singbox 或 ?target=singbox-ws 换格式，默认 base64。
@@ -37,6 +38,15 @@ const XHTTP_PATH = normalizeXhttpPath(process.env.XHTTP_PATH || `xhttp-${UUID.sl
 const XHTTP_HOST = (process.env.XHTTP_HOST || '').trim();
 const XHTTP_ALPN = H3_ENABLE ? 'h3' : normalizeAlpn(process.env.XHTTP_ALPN || 'h2,http/1.1');
 const xhttpHandler = XHTTP_ENABLE ? createXhttpHandler({ uuidBytes: UUID_BYTES, path: XHTTP_PATH }) : null;
+const SUB_PAGE_PATH = normalizeSubPagePath(process.env.SUB_PAGE_PATH || process.env.PAGE_PATH || process.env.sub_page_path || process.env.page_path);
+if (SUB_PAGE_PATH === `/${UUID}/sub`) {
+  console.error('SUB_PAGE_PATH 不能和订阅内容地址 /<UUID>/sub 相同');
+  process.exit(1);
+}
+if (XHTTP_ENABLE && (SUB_PAGE_PATH === `/${XHTTP_PATH}` || SUB_PAGE_PATH.startsWith(`/${XHTTP_PATH}/`))) {
+  console.error('SUB_PAGE_PATH 不能和 XHTTP_PATH 冲突');
+  process.exit(1);
+}
 
 function envFlag(value, fallback) {
   if (value === undefined || value === null || String(value).trim() === '') return fallback;
@@ -47,6 +57,22 @@ function h3Flag() {
   const raw = process.env.h3 ?? process.env.H3;
   if (raw !== undefined && String(raw).trim() !== '') return envFlag(raw, false);
   return String(process.env.XHTTP_ALPN || '').toLowerCase().split(',').map((s) => s.trim()).includes('h3');
+}
+
+function normalizeSubPagePath(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return `/${UUID}`;
+  if (/[?#\s]/.test(raw)) {
+    console.error('SUB_PAGE_PATH 不能包含空格、? 或 #');
+    process.exit(1);
+  }
+  let path = raw.startsWith('/') ? raw : `/${raw}`;
+  path = path.replace(/\/+$/, '') || '/';
+  if (path === '/healthz') {
+    console.error('SUB_PAGE_PATH 不能是 /healthz');
+    process.exit(1);
+  }
+  return path;
 }
 
 function normalizeAlpn(value) {
@@ -238,7 +264,7 @@ const server = http.createServer(async (req, res) => {
     }
   }
   const host = requestHost(req);
-  if (url.pathname === `/${UUID}`) {
+  if (url.pathname === SUB_PAGE_PATH) {
     const base = `https://${host}/${UUID}/sub`;
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
     const mode = !XHTTP_ENABLE ? 'VLESS + WS' : (H3_ENABLE ? 'VLESS + XHTTP (HTTP/3)' : 'VLESS + XHTTP (h2/http1.1)');

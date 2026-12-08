@@ -14,7 +14,7 @@
 
 ## 订阅
 
-先用浏览器打开 `https://<域名>/<UUID>`，页面上会列出下面三条地址：
+先用浏览器打开 `https://<域名><SUB_PAGE_PATH>`，默认是 `/<UUID>`；页面会列出下面几条订阅地址。`SUB_PAGE_PATH` 只改这个展示页面的路径，订阅内容地址仍然是 `https://<域名>/<UUID>/sub`。
 
 - `https://<域名>/<UUID>/sub`：base64，v2rayN、Karing、Shadowrocket 用；默认 `xhttp=1`，只输出 XHTTP 节点，`xhttp=0` 时只输出 WS
 - 后面加 `?target=clash`：Clash Verge、FlClash 这类 mihomo 客户端用，带「自动选择」分组，同样跟随 `xhttp` 开关
@@ -22,6 +22,8 @@
 - 后面加 `?target=singbox-ws`：官方 sing-box 用；它不支持 XHTTP，所以始终只输出 WS 节点
 
 WS 节点路径是 `/?ed=2048`，开了 early data。XHTTP 默认路径是 `/xhttp-<UUID前8位>`，模式是 `packet-up`。`h3=1` 时 XHTTP 全局用 HTTP/3，节点名带 `-XHTTP-H3`。
+
+想让页面路径不带 UUID，可以设 `SUB_PAGE_PATH=/links` 或 `SUB_PAGE_PATH=my-links`，然后打开 `https://<域名>/links`。支持多级路径，前面有没有 `/` 都行。原来的 `/<UUID>` 不再显示链接页，但 `/<UUID>/sub` 订阅内容地址不受影响。
 
 ## XHTTP / H3 开关
 
@@ -69,6 +71,7 @@ h3 只作用于客户端到 Cloudflare 这一段，Cloudflare 回源仍然是 HT
 | `dkby` | 默认 `yes`。填 `no` 会多出 80 这类明文端口的节点 |
 | `yxby` | 填 `yes` 关掉优选，只留原生地址 |
 | `SUB_HOST` | 订阅里写的域名，默认从请求头里取 |
+| `SUB_PAGE_PATH` | 订阅链接展示页路径，默认 `/<UUID>`；只改页面，不改 `/<UUID>/sub` 内容地址 |
 | `WS_PATH` | WebSocket 路径，默认 `/` |
 | `xhttp` | 默认 `1`，全部输出 XHTTP；填 `0` 全部输出 WS |
 | `h3` | 默认 `0`；填 `1` 时 XHTTP 全局用 HTTP/3，只输出 TLS 节点 |
@@ -85,6 +88,8 @@ h3 只作用于客户端到 Cloudflare 这一段，Cloudflare 回源仍然是 HT
 2026-12-08 本地用 Xray 26.11.9 测 XHTTP：TCP 下载 10MB、上传 10MB（本地回环目标）、UDP DNS、10 个并发会话都通过；WS + early data 回归也通过。
 
 2026-12-08 验证开关模式：`xhttp=1` 只输出 XHTTP，`xhttp=0` 只输出 WS；`h3=1` 输出 `alpn=h3` 且只保留 TLS 节点；`target=singbox` 跟随开关输出 `transport.type=xhttp`，`target=singbox-ws` 始终输出 WS。Karing 实际导入和 h3 回源都没有实测，只验证了订阅结构。
+
+2026-12-08 验证 `SUB_PAGE_PATH=/links`：`/links` 正常显示订阅链接，原 `/<UUID>` 不再显示链接页面，`/<UUID>/sub` 订阅内容仍正常返回。
 
 出口是美国俄勒冈的 OVH，单线程下 50MB 大约 5MB/s。
 
